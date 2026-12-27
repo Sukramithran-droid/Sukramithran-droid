@@ -1,0 +1,34 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Parameters:
+  ModelId:
+    Type: String
+    Description: Bedrock model or inference profile ID enabled in your account
+Resources:
+  Docs:
+    Type: AWS::S3::Bucket
+  Chat:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: app.handler
+      Runtime: python3.12
+      Timeout: 60
+      MemorySize: 512
+      Environment:
+        Variables:
+          DOCS_BUCKET: !Ref Docs
+          MODEL_ID: !Ref ModelId
+      Policies:
+        - S3ReadPolicy: {BucketName: !Ref Docs}
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: "*"
+      FunctionUrlConfig:
+        AuthType: AWS_IAM
+Outputs:
+  Url:
+    Value: !GetAtt ChatUrl.FunctionUrl
+  Bucket:
+    Value: !Ref Docs

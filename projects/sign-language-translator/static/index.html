@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Sign translator</title>
+<h1>Sign translator</h1>
+<video id="video" autoplay playsinline muted width="480"></video>
+<h2 id="out">Loading...</h2>
+<input id="label" placeholder="Sign name">
+<button id="record">Record sample</button>
+<script type="module">
+import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const video = document.getElementById("video"), out = document.getElementById("out");
+const files = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+const detector = await HandLandmarker.createFromOptions(files, {
+  baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task" },
+  runningMode: "VIDEO", numHands: 1
+});
+video.srcObject = await navigator.mediaDevices.getUserMedia({ video: true });
+await video.play();
+let points = null;
+const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+document.getElementById("record").onclick = async () => {
+  const label = document.getElementById("label").value.trim();
+  if (!points || !label) { alert("Show a hand and enter a sign name"); return; }
+  const res = await post("/samples", { label, points });
+  if (!res.ok) alert("Could not save. Use letters, numbers and spaces.");
+};
+async function loop() {
+  const hand = detector.detectForVideo(video, performance.now()).landmarks[0];
+  points = hand ? hand.map(p => [p.x, p.y, p.z]) : null;
+  if (points) {
+    const res = await post("/predict", { points });
+    const data = await res.json();
+    out.textContent = res.ok ? `${data.label} (${Math.round(data.confidence * 100)}%)` : data.detail;
+  } else out.textContent = "Show your hand";
+  setTimeout(loop, 200);
+}
+loop();
+</script>
+</html>
