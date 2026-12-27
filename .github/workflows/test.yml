@@ -1,0 +1,104 @@
+name: Test projects
+on:
+  push:
+    paths: ["projects/**", ".github/workflows/test.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rag:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: projects/rag-hybrid-search}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - run: python -m unittest
+      - name: Run real hybrid search on sample text
+        run: |
+          mkdir docs
+          echo "A pod is the smallest deployable unit in Kubernetes." > docs/k8s.txt
+          echo "Python lists are mutable ordered collections." > docs/python.txt
+          echo '[{"question": "What is a pod?", "source": "k8s.txt"}]' > questions.json
+          python hybrid.py docs "What is a pod?"
+          python evaluate.py docs questions.json
+  agents:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: projects/multi-agent-workflow}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - name: Run the agent graph with a stand-in model
+        run: |
+          python - <<'PY'
+          import workflow
+          replies = iter(["plan", "draft 1", "add detail", "draft 2", "APPROVED"])
+          workflow.llm = lambda system, user: next(replies)
+          result = workflow.build().invoke(
+              {"task": "t", "plan": "", "draft": "", "feedback": "", "revisions": 0})
+          assert result["draft"] == "draft 2" and result["revisions"] == 1, result
+          print("graph ok")
+          PY
+  cloud:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: projects/cloud-rag-chatbot}}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest
+  sign:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: projects/sign-language-translator}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt httpx
+      - run: python -m unittest
+      - name: Record, train and predict with made-up points
+        run: |
+          cat > /tmp/smoke.py <<'PY'
+          import random, subprocess, sys
+          sys.path.insert(0, ".")
+          from fastapi.testclient import TestClient
+          from app import app
+          client = TestClient(app)
+          def hand(step):
+              return [[i * step + random.random() / 100, i, 0] for i in range(21)]
+          for _ in range(20):
+              for label, step in (("A", 0.1), ("B", 2.0)):
+                  r = client.post("/samples", json={"label": label, "points": hand(step)})
+                  assert r.status_code == 200, r.text
+          subprocess.run([sys.executable, "train.py"], check=True)
+          r = client.post("/predict", json={"points": hand(0.1)})
+          assert r.status_code == 200, r.text
+          print(r.json())
+          PY
+          python /tmp/smoke.py
+  kubernetes:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: projects/k8s-autoscaling-app}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: helm/kind-action@v1
+        with: {cluster_name: demo}
+      - name: Deploy, send load and watch scaling
+        run: |
+          docker build -t autoscale-demo:1.0 .
+          kind load docker-image autoscale-demo:1.0 --name demo
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+          kubectl -n kube-system patch deployment metrics-server --type=json \
+            -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+          kubectl -n kube-system rollout status deployment/metrics-server --timeout=180s
+          kubectl apply -f k8s/app.yaml
+          kubectl rollout status deployment/autoscale-demo --timeout=180s
+          kubectl port-forward svc/autoscale-demo 8080:80 >/dev/null &
+          sleep 30
+          python3 load_test.py http://127.0.0.1:8080/work 150 20
+          kubectl get hpa autoscale-demo
+          replicas=$(kubectl get deployment autoscale-demo -o jsonpath='{.spec.replicas}')
+          echo "replicas after load: $replicas"
+          test "$replicas" -gt 1
